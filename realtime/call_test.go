@@ -27,6 +27,7 @@ func TestCallAcceptWithOptionalParams(t *testing.T) {
 	client := openai.NewClient(
 		option.WithBaseURL(baseURL),
 		option.WithAPIKey("My API Key"),
+		option.WithAdminAPIKey("My Admin API Key"),
 	)
 	err := client.Realtime.Calls.Accept(
 		context.TODO(),
@@ -45,9 +46,12 @@ func TestCallAcceptWithOptionalParams(t *testing.T) {
 							Type: realtime.NoiseReductionTypeNearField,
 						},
 						Transcription: realtime.AudioTranscriptionParam{
-							Language: openai.String("language"),
-							Model:    realtime.AudioTranscriptionModel("string"),
-							Prompt:   openai.String("prompt"),
+							Delay:     realtime.AudioTranscriptionDelayMinimal,
+							Keywords:  []string{"string"},
+							Language:  openai.String("language"),
+							Languages: []string{"string"},
+							Model:     realtime.AudioTranscriptionModelWhisper1,
+							Prompt:    openai.String("prompt"),
 						},
 						TurnDetection: realtime.RealtimeAudioInputTurnDetectionUnionParam{
 							OfServerVad: &realtime.RealtimeAudioInputTurnDetectionServerVadParam{
@@ -68,16 +72,19 @@ func TestCallAcceptWithOptionalParams(t *testing.T) {
 							},
 						},
 						Speed: openai.Float(0.25),
-						Voice: realtime.RealtimeAudioConfigOutputVoiceAsh,
+						Voice: realtime.RealtimeAudioConfigOutputVoiceUnionParam{
+							OfRealtimeAudioConfigOutputVoiceString2: openai.String("alloy"),
+						},
 					},
 				},
 				Include:      []string{"item.input_audio_transcription.logprobs"},
 				Instructions: openai.String("instructions"),
 				MaxOutputTokens: realtime.RealtimeSessionCreateRequestMaxOutputTokensUnionParam{
-					OfInt: openai.Int(0),
+					OfInf: constant.ValueOf[constant.Inf](),
 				},
-				Model:            realtime.RealtimeSessionCreateRequestModel("string"),
-				OutputModalities: []string{"text"},
+				Model:             realtime.RealtimeSessionCreateRequestModelGPTRealtime,
+				OutputModalities:  []string{"text"},
+				ParallelToolCalls: openai.Bool(true),
 				Prompt: responses.ResponsePromptParam{
 					ID: "id",
 					Variables: map[string]responses.ResponsePromptVariableUnionParam{
@@ -86,6 +93,9 @@ func TestCallAcceptWithOptionalParams(t *testing.T) {
 						},
 					},
 					Version: openai.String("version"),
+				},
+				Reasoning: realtime.RealtimeReasoningParam{
+					Effort: realtime.RealtimeReasoningEffortMinimal,
 				},
 				ToolChoice: realtime.RealtimeToolChoiceConfigUnionParam{
 					OfToolChoiceMode: openai.Opt(responses.ToolChoiceOptionsNone),
@@ -127,6 +137,7 @@ func TestCallHangup(t *testing.T) {
 	client := openai.NewClient(
 		option.WithBaseURL(baseURL),
 		option.WithAPIKey("My API Key"),
+		option.WithAdminAPIKey("My Admin API Key"),
 	)
 	err := client.Realtime.Calls.Hangup(context.TODO(), "call_id")
 	if err != nil {
@@ -149,6 +160,7 @@ func TestCallRefer(t *testing.T) {
 	client := openai.NewClient(
 		option.WithBaseURL(baseURL),
 		option.WithAPIKey("My API Key"),
+		option.WithAdminAPIKey("My Admin API Key"),
 	)
 	err := client.Realtime.Calls.Refer(
 		context.TODO(),
@@ -177,6 +189,7 @@ func TestCallRejectWithOptionalParams(t *testing.T) {
 	client := openai.NewClient(
 		option.WithBaseURL(baseURL),
 		option.WithAPIKey("My API Key"),
+		option.WithAdminAPIKey("My Admin API Key"),
 	)
 	err := client.Realtime.Calls.Reject(
 		context.TODO(),

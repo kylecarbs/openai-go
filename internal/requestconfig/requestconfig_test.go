@@ -1,142 +1,246 @@
-package requestconfig_test
+package requestconfig
 
 import (
-	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net/http"
-	"strings"
+	"net/url"
+	"os"
 	"testing"
-
-	"github.com/openai/openai-go/v3/internal/requestconfig"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
-	"github.com/openai/openai-go/v3/shared"
 )
 
-type requestBodySizeTestCase struct {
-	name          string
-	size          int
-	jsonPayload   []byte
-	responseInput string
-	requestBody   responses.ResponseNewParams
+type closeTrackingReadCloser struct {
+	io.ReadCloser
+	closes int
 }
 
-func makeJSONPayload(size int) []byte {
-	const prefix = `{"data":"`
-	const suffix = `"}`
-	fillLen := size - len(prefix) - len(suffix)
-	if fillLen < 0 {
-		panic("payload size too small")
+func (b *closeTrackingReadCloser) Close() error {
+	b.closes++
+	return b.ReadCloser.Close()
+}
+
+type httpDoerFunc func(*http.Request) (*http.Response, error)
+
+func (f httpDoerFunc) Do(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func newTrackedFileBody(t *testing.T) *closeTrackingReadCloser {
+	t.Helper()
+
+	f, err := os.CreateTemp(t.TempDir(), "request-body-*")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	payload := make([]byte, size)
-	copy(payload, prefix)
-	for i := 0; i < fillLen; i++ {
-		payload[len(prefix)+i] = 'a'
+	if _, err := f.WriteString("body"); err != nil {
+		t.Fatal(err)
 	}
-	copy(payload[len(prefix)+fillLen:], suffix)
-	return payload
+	if _, err := f.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	return &closeTrackingReadCloser{ReadCloser: f}
 }
 
-func makeTextPayload(size int) string {
-	return strings.Repeat("a", size)
+func newBodyCloseRequestConfig(t *testing.T, body io.ReadCloser) *RequestConfig {
+	t.Helper()
+
+	cfg, err := NewRequestConfig(context.Background(), http.MethodPost, "/models", body, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.BaseURL, err = url.Parse("https://example.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
-func TestWithJSONSetPreservedAfterBodySerialization(t *testing.T) {
-	// Regression test: WithJSONSet (used by NewStreaming to inject
-	// "stream": true) must survive deferred body serialization.
-	// Previously, Apply ran WithJSONSet before the body was serialized,
-	// so serialization overwrote cfg.Body and dropped the "stream" key.
-	body := responses.ResponseNewParams{
-		Model: shared.ResponsesModel("gpt-4o-mini"),
-		Input: responses.ResponseNewParamsInputUnion{
-			OfString: param.NewOpt("hello"),
+func TestFormatPathEscapesPathParams(t *testing.T) {
+	tests := map[string]struct {
+		format string
+		params []string
+		want   string
+	}{
+		"slash": {
+			format: "vector_stores/%s",
+			params: []string{"../videos/vid_123"},
+			want:   "vector_stores/..%2Fvideos%2Fvid_123",
+		},
+		"query and fragment": {
+			format: "vector_stores/%s",
+			params: []string{"vs_123/files/file_456?limit=1#frag"},
+			want:   "vector_stores/vs_123%2Ffiles%2Ffile_456%3Flimit=1%23frag",
+		},
+		"encoded dot segments": {
+			format: "vector_stores/%s",
+			params: []string{"%2e%2e/videos/vid_123"},
+			want:   "vector_stores/%252e%252e%2Fvideos%2Fvid_123",
+		},
+		"bare dot": {
+			format: "vector_stores/%s",
+			params: []string{"."},
+			want:   "vector_stores/%2E",
+		},
+		"bare dot dot": {
+			format: "vector_stores/%s",
+			params: []string{".."},
+			want:   "vector_stores/%2E%2E",
+		},
+		"multiple params": {
+			format: "organization/projects/%s/api_keys/%s",
+			params: []string{"proj_123/../../admin_api_keys/key_456?", "ignored"},
+			want:   "organization/projects/proj_123%2F..%2F..%2Fadmin_api_keys%2Fkey_456%3F/api_keys/ignored",
 		},
 	}
 
-	cfg, err := requestconfig.NewRequestConfig(
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := FormatPath(test.format, test.params...); got != test.want {
+				t.Fatalf("FormatPath() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeOS(t *testing.T) {
+	tests := map[string]string{
+		"android": "Android",
+		"darwin":  "MacOS",
+		"freebsd": "FreeBSD",
+		"ios":     "iOS",
+		"linux":   "Linux",
+		"openbsd": "OpenBSD",
+		"solaris": "Other:solaris",
+		"windows": "Windows",
+	}
+
+	for input, want := range tests {
+		t.Run(input, func(t *testing.T) {
+			if got := normalizeOS(input); got != want {
+				t.Fatalf("normalizeOS(%q) = %q, want %q", input, got, want)
+			}
+		})
+	}
+}
+
+func TestRequestFinalizerComposesThroughApply(t *testing.T) {
+	finalized := false
+	wrapped := RequestOptionFunc(func(cfg *RequestConfig) error {
+		return WithRequestFinalizer(func(cfg *RequestConfig) error {
+			finalized = true
+			if got := cfg.Request.Header.Get("X-Late-Option"); got != "present" {
+				t.Fatalf("late option header = %q", got)
+			}
+			return nil
+		}).Apply(cfg)
+	})
+	lateOption := RequestOptionFunc(func(cfg *RequestConfig) error {
+		cfg.Request.Header.Set("X-Late-Option", "present")
+		return nil
+	})
+
+	_, err := NewRequestConfig(
 		context.Background(),
-		http.MethodPost,
-		"https://example.com",
-		body,
+		"GET",
+		"/models",
 		nil,
-		option.WithJSONSet("stream", true),
+		nil,
+		wrapped,
+		lateOption,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	buf, ok := cfg.Body.(*bytes.Buffer)
-	if !ok || buf == nil {
-		t.Fatal("expected cfg.Body to be a *bytes.Buffer")
-	}
-
-	raw := buf.String()
-	if !strings.Contains(raw, `"stream":true`) {
-		t.Fatalf("expected body to contain \"stream\":true, got: %s", raw)
-	}
-	if !strings.Contains(raw, `"model":"gpt-4o-mini"`) {
-		t.Fatalf("expected body to contain model param, got: %s", raw)
+	if !finalized {
+		t.Fatal("request finalizer did not run")
 	}
 }
 
-func BenchmarkNewRequestConfig(b *testing.B) {
-	requestBodySizeTestCases := []requestBodySizeTestCase{
-		{name: "small_2KiB", size: 2 * 1024},
-		{name: "medium_1MiB", size: 1024 * 1024},
-		{name: "large_2MiB", size: 2 * 1024 * 1024},
-	}
-
-	for i := range requestBodySizeTestCases {
-		input := makeTextPayload(requestBodySizeTestCases[i].size)
-		requestBodySizeTestCases[i].jsonPayload = makeJSONPayload(requestBodySizeTestCases[i].size)
-		requestBodySizeTestCases[i].responseInput = input
-		requestBodySizeTestCases[i].requestBody = responses.ResponseNewParams{
-			Model: shared.ResponsesModel("gpt-4o-mini"),
-			Input: responses.ResponseNewParamsInputUnion{
-				OfString: param.NewOpt(input),
-			},
+func TestExecuteClosesAttemptBodyOnHandlerError(t *testing.T) {
+	t.Run("no retry", func(t *testing.T) {
+		body := newTrackedFileBody(t)
+		cfg := newBodyCloseRequestConfig(t, body)
+		cfg.Request.GetBody = func() (io.ReadCloser, error) {
+			t.Fatal("GetBody called for no-retry error")
+			return nil, nil
 		}
-	}
 
-	withRequestBodyOptionCases := []struct {
-		name string
-		with bool
-	}{
-		{name: "without_with_request_body_option", with: false},
-		{name: "with_with_request_body_option", with: true},
-	}
+		attempts := 0
+		cfg.Middlewares = []middleware{func(*http.Request, middlewareNext) (*http.Response, error) {
+			attempts++
+			return nil, WithNoRetryError(errors.New("blocked"))
+		}}
 
-	for _, requestBodySizeTestCase := range requestBodySizeTestCases {
-		b.Run(requestBodySizeTestCase.name, func(b *testing.B) {
-			for _, opt := range withRequestBodyOptionCases {
-				b.Run(opt.name, func(b *testing.B) {
-					body := requestBodySizeTestCase.requestBody
-					var opts []requestconfig.RequestOption
-					if opt.with {
-						opts = []requestconfig.RequestOption{
-							option.WithRequestBody("application/json", requestBodySizeTestCase.jsonPayload),
-						}
-						body = responses.ResponseNewParams{}
-					}
+		err := cfg.Execute()
+		if err == nil || err.Error() != "blocked" {
+			t.Fatalf("Execute() error = %v, want blocked", err)
+		}
+		if attempts != 1 {
+			t.Fatalf("attempts = %d, want 1", attempts)
+		}
+		if body.closes != 1 {
+			t.Fatalf("body closes = %d, want 1", body.closes)
+		}
+	})
 
-					b.ResetTimer()
-					for i := 0; i < b.N; i++ {
-						_, err := requestconfig.NewRequestConfig(
-							context.Background(),
-							http.MethodPost,
-							"https://example.com",
-							body,
-							nil,
-							opts...,
-						)
-						if err != nil {
-							b.Fatal(err)
-						}
-					}
-				})
+	t.Run("retry", func(t *testing.T) {
+		firstBody := newTrackedFileBody(t)
+		bodies := []*closeTrackingReadCloser{firstBody}
+		cfg := newBodyCloseRequestConfig(t, firstBody)
+		cfg.MaxRetries = 1
+		cfg.Request.GetBody = func() (io.ReadCloser, error) {
+			body := newTrackedFileBody(t)
+			bodies = append(bodies, body)
+			return body, nil
+		}
+
+		attempts := 0
+		cfg.Middlewares = []middleware{func(*http.Request, middlewareNext) (*http.Response, error) {
+			attempts++
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Header:     http.Header{"Retry-After-Ms": {"0"}},
+				Body:       http.NoBody,
+			}, errors.New("transient")
+		}}
+
+		err := cfg.Execute()
+		if err == nil || err.Error() != "transient" {
+			t.Fatalf("Execute() error = %v, want transient", err)
+		}
+		if attempts != 2 {
+			t.Fatalf("attempts = %d, want 2", attempts)
+		}
+		if len(bodies) != 2 {
+			t.Fatalf("bodies = %d, want 2", len(bodies))
+		}
+		for i, body := range bodies {
+			if body.closes != 1 {
+				t.Fatalf("body %d closes = %d, want 1", i, body.closes)
 			}
+		}
+	})
+
+	t.Run("successful transport", func(t *testing.T) {
+		body := newTrackedFileBody(t)
+		cfg := newBodyCloseRequestConfig(t, body)
+		cfg.CustomHTTPDoer = httpDoerFunc(func(req *http.Request) (*http.Response, error) {
+			if err := req.Body.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return &http.Response{
+				StatusCode: http.StatusNoContent,
+				Header:     make(http.Header),
+				Body:       http.NoBody,
+			}, nil
 		})
-	}
+
+		if err := cfg.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if body.closes != 1 {
+			t.Fatalf("body closes = %d, want 1", body.closes)
+		}
+	})
 }
