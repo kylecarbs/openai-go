@@ -24,12 +24,13 @@ func TestModerationNewWithOptionalParams(t *testing.T) {
 	client := openai.NewClient(
 		option.WithBaseURL(baseURL),
 		option.WithAPIKey("My API Key"),
+		option.WithAdminAPIKey("My Admin API Key"),
 	)
 	_, err := client.Moderations.New(context.TODO(), openai.ModerationNewParams{
 		Input: openai.ModerationNewParamsInputUnion{
 			OfString: openai.String("I want to kill them."),
 		},
-		Model: openai.ModerationModel("string"),
+		Model: openai.ModerationModelOmniModerationLatest,
 	})
 	if err != nil {
 		var apierr *openai.Error

@@ -25,72 +25,141 @@ import (
 
 <!-- x-release-please-end -->
 
-Or to pin the version:
+Or to pin an SDK version (see the Go compatibility note below):
 
 <!-- x-release-please-start-version -->
 
 ```sh
-go get -u 'github.com/openai/openai-go/v3@v3.16.0'
+go get -u 'github.com/openai/openai-go/v3@v3.50.0'
 ```
 
 <!-- x-release-please-end -->
 
 ## Requirements
 
-This library requires Go 1.22+.
+SDK v3.45.0 and later require Go 1.25 or later. If your application must
+remain on Go 1.22–1.24, pin SDK v3.44.0, the final compatible release. Older
+SDK releases receive no guaranteed fixes or security backports.
+
+See the [Go version support policy](GO_VERSION_POLICY.md) for the supported
+release window and upgrade guidance.
+
 ## Usage
 
 The full API of this library can be found in [api.md](api.md).
+
+The primary API for interacting with OpenAI models is the [Responses API](https://platform.openai.com/docs/api-reference/responses). You can generate text from the model with the code below.
 
 ```go
 package main
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/shared"
+	"github.com/openai/openai-go/v3/responses"
 )
 
 func main() {
+	ctx := context.Background()
 	client := openai.NewClient(
 		option.WithAPIKey("My API Key"), // defaults to os.LookupEnv("OPENAI_API_KEY")
 	)
-	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
-		Messages: []openai.ChatCompletionMessageParamUnion{
-			openai.UserMessage("Say this is a test"),
-		},
-		Model: openai.ChatModelGPT4o,
-	})
-	if err != nil {
-		panic(err.Error())
-	}
-	println(chatCompletion.Choices[0].Message.Content)
-}
 
+	question := "Write me a haiku about computers"
+
+	resp, err := client.Responses.New(ctx, responses.ResponseNewParams{
+		Input: responses.ResponseNewParamsInputUnion{OfString: openai.String(question)},
+		Model: openai.ChatModelGPT5_2,
+	})
+
+	if err != nil {
+		panic(err)
+	}
+
+	println(resp.OutputText())
+}
 ```
+
+<details>
+<summary>Multi-turn Responses</summary>
+
+```go
+response, err := client.Responses.New(ctx, responses.ResponseNewParams{
+	Model: openai.ChatModelGPT5_2,
+	Input: responses.ResponseNewParamsInputUnion{
+		OfString: openai.String("What is the capital of France?"),
+	},
+})
+if err != nil {
+	panic(err)
+}
+fmt.Println("First response:", response.OutputText())
+
+// Use PreviousResponseID to continue the conversation
+response, err = client.Responses.New(ctx, responses.ResponseNewParams{
+	Model:              openai.ChatModelGPT5_2,
+	PreviousResponseID: openai.String(response.ID),
+	Input: responses.ResponseNewParamsInputUnion{
+		OfString: openai.String("And what is the population of that city?"),
+	},
+})
+if err != nil {
+	panic(err)
+}
+fmt.Println("Second response:", response.OutputText())
+```
+</details>
 
 <details>
 <summary>Conversations</summary>
 
 ```go
-param := openai.ChatCompletionNewParams{
-	Messages: []openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage("What kind of houseplant is easy to take care of?"),
-	},
-	Seed:     openai.Int(1),
-	Model:    openai.ChatModelGPT4o,
+conv, err := client.Conversations.New(ctx, conversations.ConversationNewParams{})
+if err != nil {
+	panic(err)
 }
+fmt.Println("Created conversation:", conv.ID)
 
-completion, err := client.Chat.Completions.New(ctx, param)
+response, err := client.Responses.New(ctx, responses.ResponseNewParams{
+	Model: openai.ChatModelGPT5_2,
+	Input: responses.ResponseNewParamsInputUnion{
+		OfString: openai.String("Hello! Remember that my favorite color is blue."),
+	},
+	Conversation: responses.ResponseNewParamsConversationUnion{
+		OfConversationObject: &responses.ResponseConversationParam{
+			ID: conv.ID,
+		},
+	},
+})
+if err != nil {
+	panic(err)
+}
+fmt.Println("First response:", response.OutputText())
 
-param.Messages = append(param.Messages, completion.Choices[0].Message.ToParam())
-param.Messages = append(param.Messages, openai.UserMessage("How big are those?"))
+// Continue the conversation
+response, err = client.Responses.New(ctx, responses.ResponseNewParams{
+	Model: openai.ChatModelGPT5_2,
+	Input: responses.ResponseNewParamsInputUnion{
+		OfString: openai.String("What is my favorite color?"),
+	},
+	Conversation: responses.ResponseNewParamsConversationUnion{
+		OfConversationObject: &responses.ResponseConversationParam{
+			ID: conv.ID,
+		},
+	},
+})
+if err != nil {
+	panic(err)
+}
+fmt.Println("Second response:", response.OutputText())
 
-// continue the conversation
-completion, err = client.Chat.Completions.New(ctx, param)
+items, err := client.Conversations.Items.List(ctx, conv.ID, conversations.ItemListParams{})
+if err != nil {
+	panic(err)
+}
+fmt.Println("Conversation has", len(items.Data), "items")
 ```
 
 </details>
@@ -99,51 +168,26 @@ completion, err = client.Chat.Completions.New(ctx, param)
 <summary>Streaming responses</summary>
 
 ```go
-question := "Write an epic"
+ctx := context.Background()
 
-stream := client.Chat.Completions.NewStreaming(ctx, openai.ChatCompletionNewParams{
-	Messages: []openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage(question),
+stream := client.Responses.NewStreaming(ctx, responses.ResponseNewParams{
+	Model: openai.ChatModelGPT5_2,
+	Input: responses.ResponseNewParamsInputUnion{
+		OfString: openai.String("Write a haiku about programming"),
 	},
-	Seed:  openai.Int(0),
-	Model: openai.ChatModelGPT4o,
 })
 
-// optionally, an accumulator helper can be used
-acc := openai.ChatCompletionAccumulator{}
-
 for stream.Next() {
-	chunk := stream.Current()
-	acc.AddChunk(chunk)
-
-	if content, ok := acc.JustFinishedContent(); ok {
-		println("Content stream finished:", content)
-	}
-
-	// if using tool calls
-	if tool, ok := acc.JustFinishedToolCall(); ok {
-		println("Tool call stream finished:", tool.Index, tool.Name, tool.Arguments)
-	}
-
-	if refusal, ok := acc.JustFinishedRefusal(); ok {
-		println("Refusal stream finished:", refusal)
-	}
-
-	// it's best to use chunks after handling JustFinished events
-	if len(chunk.Choices) > 0 {
-		println(chunk.Choices[0].Delta.Content)
-	}
+	event := stream.Current()
+	print(event.Delta)
 }
 
 if stream.Err() != nil {
 	panic(stream.Err())
 }
-
-// After the stream is finished, acc can be used like a ChatCompletion
-_ = acc.Choices[0].Message.Content
 ```
 
-> See the [full streaming and accumulation example](./examples/chat-completion-accumulating/main.go)
+> See the [full streaming example](./examples/responses-streaming/main.go)
 
 </details>
 
@@ -151,67 +195,65 @@ _ = acc.Choices[0].Message.Content
 <summary>Tool calling</summary>
 
 ```go
-import (
-	"encoding/json"
-	// ...
-)
+ctx := context.Background()
 
-// ...
-
-question := "What is the weather in New York City?"
-
-params := openai.ChatCompletionNewParams{
-	Messages: []openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage(question),
+params := responses.ResponseNewParams{
+	Model: openai.ChatModelGPT5_2,
+	Input: responses.ResponseNewParamsInputUnion{
+		OfString: openai.String("What is the weather in New York City?"),
 	},
-	Tools: []openai.ChatCompletionToolUnionParam{
-		{
-			OfFunction: &openai.ChatCompletionFunctionToolParam{
-				Function: openai.FunctionDefinitionParam{
-					Name:        "get_weather",
-					Description: openai.String("Get weather at the given location"),
-					Parameters: openai.FunctionParameters{
-						"type": "object",
-						"properties": map[string]interface{}{
-							"location": map[string]string{
-								"type": "string",
-							},
-						},
-						"required": []string{"location"},
+	Tools: []responses.ToolUnionParam{{
+		OfFunction: &responses.FunctionToolParam{
+			Name:        "get_weather",
+			Description: openai.String("Get weather at the given location"),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"location": map[string]string{
+						"type": "string",
 					},
 				},
+				"required": []string{"location"},
 			},
 		},
-	},
-	Model: openai.ChatModelGPT4o,
+	}},
 }
 
-// If there is a was a function call, continue the conversation
-params.Messages = append(params.Messages, completion.Choices[0].Message.ToParam())
-for _, toolCall := range toolCalls {
-	if toolCall.Function.Name == "get_weather" {
-		// Extract the location from the function call arguments
-		var args map[string]interface{}
-		err := json.Unmarshal([]byte(toolCall.Function.Arguments), &args)
-		if err != nil {
-			panic(err)
+response, _ := client.Responses.New(ctx, params)
+
+// Check for function calls in the response output
+for _, item := range response.Output {
+	if item.Type == "function_call" {
+		toolCall := item.AsFunctionCall()
+		if toolCall.Name == "get_weather" {
+			// Extract arguments and call your function
+			var args map[string]any
+			json.Unmarshal([]byte(toolCall.Arguments), &args)
+			location := args["location"].(string)
+
+			// Simulate getting weather data
+			weatherData := getWeather(location)
+			fmt.Printf("Weather in %s: %s\n", location, weatherData)
+
+			// Continue conversation with function result
+			response, _ = client.Responses.New(ctx, responses.ResponseNewParams{
+				Model:              openai.ChatModelGPT5_2,
+				PreviousResponseID: openai.String(response.ID),
+				Input: responses.ResponseNewParamsInputUnion{
+					OfInputItemList: []responses.ResponseInputItemUnionParam{{
+						OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
+							CallID: toolCall.CallID,
+							Output: responses.ResponseInputItemFunctionCallOutputOutputUnionParam{
+								OfString: openai.String(weatherData),
+							},
+						},
+					}},
+				},
+			})
 		}
-		location := args["location"].(string)
-
-		// Simulate getting weather data
-		weatherData := getWeather(location)
-
-		// Print the weather data
-		fmt.Printf("Weather in %s: %s\n", location, weatherData)
-
-		params.Messages = append(params.Messages, openai.ToolMessage(weatherData, toolCall.ID))
 	}
 }
-
-// ... continue the conversation with the information provided by the tool
 ```
-
-> See the [full tool calling example](./examples/chat-completion-tool-calling/main.go)
 
 </details>
 
@@ -238,48 +280,48 @@ type Origin struct {
 	Organization string `json:"organization" jsonschema_description:"The organization that was in charge of its development"`
 }
 
-func GenerateSchema[T any]() interface{} {
-	// Structured Outputs uses a subset of JSON schema
-	// These flags are necessary to comply with the subset
+// Structured Outputs uses a subset of JSON schema
+// These flags are necessary to comply with the subset
+func GenerateSchema[T any]() map[string]any {
 	reflector := jsonschema.Reflector{
 		AllowAdditionalProperties: false,
 		DoNotReference:            true,
 	}
 	var v T
 	schema := reflector.Reflect(v)
-	return schema
+
+	data, _ := json.Marshal(schema)
+	var result map[string]any
+	json.Unmarshal(data, &result)
+	return result
 }
 
 // Generate the JSON schema at initialization time
-var HistoricalComputerResponseSchema = GenerateSchema[HistoricalComputer]()
+var HistoricalComputerSchema = GenerateSchema[HistoricalComputer]()
 
 func main() {
+	client := openai.NewClient()
+	ctx := context.Background()
 
-	// ...
-
-	question := "What computer ran the first neural network?"
-
-	schemaParam := openai.ResponseFormatJSONSchemaJSONSchemaParam{
-		Name:        "historical_computer",
-		Description: openai.String("Notable information about a computer"),
-		Schema:      HistoricalComputerResponseSchema,
-		Strict:      openai.Bool(true),
-	}
-
-	chat, _ := client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
-		// ...
-		ResponseFormat: openai.ChatCompletionNewParamsResponseFormatUnion{
-			OfJSONSchema: &openai.ResponseFormatJSONSchemaParam{
-				JSONSchema: schemaParam,
-			},
+	response, err := client.Responses.New(ctx, responses.ResponseNewParams{
+		Model: openai.ChatModelGPT5_2,
+		Input: responses.ResponseNewParamsInputUnion{
+			OfString: openai.String("What computer ran the first neural network?"),
 		},
-		// only certain models can perform structured outputs
-		Model: openai.ChatModelGPT4o2024_08_06,
+		Text: responses.ResponseTextConfigParam{
+			Format: responses.ResponseFormatTextConfigParamOfJSONSchema(
+				"historical_computer",
+				HistoricalComputerSchema,
+			),
+		},
 	})
+	if err != nil {
+		panic(err)
+	}
 
 	// extract into a well-typed struct
 	var historicalComputer HistoricalComputer
-	_ = json.Unmarshal([]byte(chat.Choices[0].Message.Content), &historicalComputer)
+	_ = json.Unmarshal([]byte(response.OutputText()), &historicalComputer)
 
 	historicalComputer.Name
 	historicalComputer.Origin.YearBuilt
@@ -290,16 +332,47 @@ func main() {
 }
 ```
 
-> See the [full structured outputs example](./examples/structured-outputs/main.go)
+> See the [full structured outputs example](./examples/responses-structured-outputs/main.go)
 
 </details>
+
+### Chat Completions API
+
+The previous standard (supported indefinitely) for generating text is the [Chat Completions API](https://platform.openai.com/docs/api-reference/chat). You can use that API to generate text from the model with the code below.
+
+```go
+package main
+
+import (
+	"context"
+
+	"github.com/openai/openai-go/v3"
+)
+
+func main() {
+	client := openai.NewClient()
+
+	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
+		Messages: []openai.ChatCompletionMessageParamUnion{
+			openai.DeveloperMessage("You are a coding assistant that talks like a pirate."),
+			openai.UserMessage("How do I check if a slice is empty in Go?"),
+		},
+		Model: openai.ChatModelGPT5_2,
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	println(chatCompletion.Choices[0].Message.Content)
+}
+```
 
 ### Request fields
 
 The openai library uses the [`omitzero`](https://tip.golang.org/doc/go1.24#encodingjsonpkgencodingjson)
 semantics from the Go 1.24+ `encoding/json` release for request fields.
 
-Required primitive fields (`int64`, `string`, etc.) feature the tag <code>\`json:"...,required"\`</code>. These
+Required primitive fields (`int64`, `string`, etc.) feature the tag <code>\`api:"required"\`</code>. These
 fields are always serialized, even their zero values.
 
 Optional primitive types are wrapped in a `param.Opt[T]`. These fields can be set with the provided constructors, `openai.String(string)`, `openai.Int(int64)`, etc.
@@ -495,7 +568,7 @@ client := openai.NewClient(
 	option.WithHeader("X-Some-Header", "custom_header_info"),
 )
 
-client.Chat.Completions.New(context.TODO(), ...,
+client.Responses.New(context.TODO(), responses.ResponseNewParams{...},
 	// Override the header
 	option.WithHeader("X-Some-Header", "some_other_custom_header_info"),
 	// Add an undocumented field to the request body, using sjson syntax
@@ -583,17 +656,13 @@ To set a per-retry timeout, use `option.WithRequestTimeout()`.
 // This sets the timeout for the request, including all the retries.
 ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 defer cancel()
-client.Chat.Completions.New(
+client.Responses.New(
 	ctx,
-	openai.ChatCompletionNewParams{
-		Messages: []openai.ChatCompletionMessageParamUnion{{
-			OfUser: &openai.ChatCompletionUserMessageParam{
-				Content: openai.ChatCompletionUserMessageParamContentUnion{
-					OfString: openai.String("How can I list all files in a directory using Python?"),
-				},
-			},
-		}},
-		Model: shared.ChatModelGPT4o,
+	responses.ResponseNewParams{
+		Model: openai.ChatModelGPT5_2,
+		Input: responses.ResponseNewParamsInputUnion{
+			OfString: openai.String("How can I list all files in a directory using Python?"),
+		},
 	},
 	// This sets the per-retry timeout
 	option.WithRequestTimeout(20*time.Second),
@@ -764,17 +833,13 @@ client := openai.NewClient(
 )
 
 // Override per-request:
-client.Chat.Completions.New(
+client.Responses.New(
 	context.TODO(),
-	openai.ChatCompletionNewParams{
-		Messages: []openai.ChatCompletionMessageParamUnion{{
-			OfUser: &openai.ChatCompletionUserMessageParam{
-				Content: openai.ChatCompletionUserMessageParamContentUnion{
-					OfString: openai.String("How can I get the name of the current day in JavaScript?"),
-				},
-			},
-		}},
-		Model: shared.ChatModelGPT4o,
+	responses.ResponseNewParams{
+		Model: openai.ChatModelGPT5_2,
+		Input: responses.ResponseNewParamsInputUnion{
+			OfString: openai.String("How can I get the name of the current day in JavaScript?"),
+		},
 	},
 	option.WithMaxRetries(5),
 )
@@ -787,28 +852,24 @@ you need to examine response headers, status codes, or other details.
 
 ```go
 // Create a variable to store the HTTP response
-var response *http.Response
-chatCompletion, err := client.Chat.Completions.New(
+var httpResp *http.Response
+response, err := client.Responses.New(
 	context.TODO(),
-	openai.ChatCompletionNewParams{
-		Messages: []openai.ChatCompletionMessageParamUnion{{
-			OfUser: &openai.ChatCompletionUserMessageParam{
-				Content: openai.ChatCompletionUserMessageParamContentUnion{
-					OfString: openai.String("Say this is a test"),
-				},
-			},
-		}},
-		Model: shared.ChatModelGPT4o,
+	responses.ResponseNewParams{
+		Model: openai.ChatModelGPT5_2,
+		Input: responses.ResponseNewParamsInputUnion{
+			OfString: openai.String("Say this is a test"),
+		},
 	},
-	option.WithResponseInto(&response),
+	option.WithResponseInto(&httpResp),
 )
 if err != nil {
 	// handle error
 }
-fmt.Printf("%+v\n", chatCompletion)
+fmt.Printf("%+v\n", response)
 
-fmt.Printf("Status Code: %d\n", response.StatusCode)
-fmt.Printf("Headers: %+#v\n", response.Header)
+fmt.Printf("Status Code: %d\n", httpResp.StatusCode)
+fmt.Printf("Headers: %+#v\n", httpResp.Header)
 ```
 
 ### Making custom/undocumented requests
@@ -897,9 +958,251 @@ You may also replace the default `http.Client` with
 accepted (this overwrites any previous client) and receives requests after any
 middleware has been applied.
 
-## Microsoft Azure OpenAI
+### Mutual TLS with a custom HTTP client
 
-To use this library with [Azure OpenAI]https://learn.microsoft.com/azure/ai-services/openai/overview),
+For API-key authenticated HTTP requests that require mutual TLS, configure a
+native Go `*http.Client` and pass it through `option.WithHTTPClient`. The
+certificate file must contain the client leaf followed by every required
+intermediate. Presenting intermediates requires certificate-chain support to be
+enabled for your organization; otherwise, the client certificate must be
+signed directly by an active uploaded certificate. See the
+[OpenAI mTLS setup requirements](https://help.openai.com/en/articles/10876024):
+
+```go
+certificate, err := tls.LoadX509KeyPair(
+	"/secrets/openai/client-chain.pem",
+	"/secrets/openai/client.key",
+)
+if err != nil {
+	return err
+}
+
+defaultTransport, ok := http.DefaultTransport.(*http.Transport)
+if !ok {
+	return errors.New("http.DefaultTransport is not an *http.Transport")
+}
+transport := defaultTransport.Clone()
+transport.Proxy = nil
+transport.DialTLS = nil
+transport.DialTLSContext = nil
+transport.ResponseHeaderTimeout = 10 * time.Minute
+transport.TLSClientConfig = &tls.Config{
+	Certificates: []tls.Certificate{certificate},
+	GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		return &certificate, nil
+	},
+}
+
+httpClient := &http.Client{
+	Transport: transport,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+client := openai.NewClient(
+	option.WithBaseURL("https://mtls.api.openai.com/v1"),
+	option.WithHTTPClient(httpClient),
+)
+
+if _, err := client.Models.List(context.Background()); err != nil {
+	return err
+}
+```
+
+The SDK does not select an mTLS endpoint automatically when a custom HTTP
+client is used. The explicit `option.WithBaseURL` above overrides
+`OPENAI_BASE_URL`; replace it with `https://mtls-eu.api.openai.com/v1` for the
+EU endpoint, or remove it to use `OPENAI_BASE_URL`. Keep server trust separate
+by configuring `RootCAs` on the fresh `tls.Config` when custom roots are
+required.
+
+`tls.LoadX509KeyPair` fails for unreadable files and for malformed or mismatched
+leaf/key material. It loads later `CERTIFICATE` blocks into the presented chain
+without validating those intermediates. Certificate validity, intermediate
+parsing, chain trust, and OpenAI product policy remain TLS-handshake/server
+checks. Rebuild the transport and OpenAI client after rotating a certificate
+because existing TLS connections cannot renegotiate client authentication.
+When overriding the HTTP client, the application also owns redirect, proxy, and
+timeout policy. This dedicated client bypasses proxies, retains the SDK's
+10-minute response-header timeout, replaces inherited client-certificate
+callbacks, TLS dial hooks, and TLS session state with a fresh TLS config, and
+disables redirects so the client certificate is only offered to the configured
+API endpoint. Its callback always returns the configured certificate because
+Go's automatic selection can otherwise suppress it when a server's
+acceptable-CA hint does not match the local chain. If a proxy is required, use
+a transport that keeps the proxy TLS configuration separate from the origin
+client certificate.
+
+The complete tested recipe is in
+[`examples/mutual-tls`](./examples/mutual-tls/main.go).
+
+## Workload Identity Authentication
+
+For cloud workloads (Kubernetes, Azure, Google Cloud Platform), you can use workload identity authentication instead of API keys. This provides short-lived tokens that are automatically refreshed.
+
+### Kubernetes
+
+```go
+import (
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/auth"
+	"github.com/openai/openai-go/v3/option"
+)
+
+client := openai.NewClient(
+	option.WithWorkloadIdentity(auth.WorkloadIdentity{
+		IdentityProviderID: "idp-123",
+		ServiceAccountID:   "sa-456",
+		Provider:           auth.K8sServiceAccountTokenProvider(""),
+	}),
+)
+```
+
+### Azure Managed Identity
+
+```go
+client := openai.NewClient(
+	option.WithWorkloadIdentity(auth.WorkloadIdentity{
+		IdentityProviderID: "idp-123",
+		ServiceAccountID:   "sa-456",
+		Provider:           auth.AzureManagedIdentityTokenProvider(nil),
+	}),
+)
+```
+
+### Google Cloud Compute Engine
+
+```go
+client := openai.NewClient(
+	option.WithWorkloadIdentity(auth.WorkloadIdentity{
+		IdentityProviderID: "idp-123",
+		ServiceAccountID:   "sa-456",
+		Provider:           auth.GCPIDTokenProvider(nil),
+	}),
+)
+```
+
+### Custom Subject Token Provider
+
+You can implement your own subject token provider:
+
+```go
+import (
+	"context"
+
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/auth"
+	"github.com/openai/openai-go/v3/option"
+)
+
+type customTokenProvider struct{}
+
+func (p *customTokenProvider) TokenType() auth.SubjectTokenType {
+	return auth.SubjectTokenTypeJWT
+}
+
+func (p *customTokenProvider) GetToken(ctx context.Context, httpClient auth.HTTPDoer) (string, error) {
+	return "your-token", nil
+}
+
+client := openai.NewClient(
+	option.WithWorkloadIdentity(auth.WorkloadIdentity{
+		IdentityProviderID: "idp-123",
+		ServiceAccountID:   "sa-456",
+		Provider:           &customTokenProvider{},
+	}),
+)
+```
+
+### Customizing Refresh Buffer
+
+By default, tokens are refreshed 20 minutes (1200 seconds) before expiry. You can customize this:
+
+```go
+client := openai.NewClient(
+	option.WithWorkloadIdentity(auth.WorkloadIdentity{
+		IdentityProviderID:   "idp-123",
+		ServiceAccountID:     "sa-456",
+		Provider:             auth.K8sServiceAccountTokenProvider(""),
+		RefreshBufferSeconds: 600,
+	}),
+)
+```
+
+## Amazon Bedrock
+
+Use the `bedrock` package to call OpenAI models through Amazon Bedrock's
+OpenAI-compatible API. The standard AWS SDK credential chain is used by
+default, so existing environment credentials, `~/.aws/credentials`,
+`~/.aws/config`, SSO or assume-role profiles, and workload credentials work
+without custom signing code.
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+
+	"github.com/openai/openai-go/v3/bedrock"
+)
+
+func main() {
+	client, err := bedrock.NewClient(context.Background(), bedrock.Config{
+		AWSRegion: "us-west-2",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	_ = client
+}
+```
+
+The region is resolved from `AWSRegion`, `AWS_REGION`, `AWS_DEFAULT_REGION`,
+or the standard AWS config chain. The base URL is resolved from `BaseURL`,
+`AWS_BEDROCK_BASE_URL`, or
+`https://bedrock-mantle.{region}.api.aws/openai/v1`.
+The `/openai/v1` prefix is intentional; Bedrock's generic `/v1` route is a
+different API surface and is not interchangeable with the OpenAI-compatible
+route.
+
+To select a named profile:
+
+```go
+client, err := bedrock.NewClient(context.Background(), bedrock.Config{
+	AWSProfile: "production",
+})
+```
+
+You can also provide temporary static credentials or an AWS SDK v2
+`aws.CredentialsProvider` through `bedrock.Config`. Prefer roles, profiles, and
+other temporary credential sources over long-lived static credentials.
+
+Bedrock bearer credentials remain supported through `APIKey`,
+`BedrockTokenProvider`, or `AWS_BEARER_TOKEN_BEDROCK`:
+
+```go
+client, err := bedrock.NewClient(context.Background(), bedrock.Config{
+	AWSRegion: "us-west-2",
+	APIKey:    "bedrock-bearer-token",
+})
+```
+
+Explicit bearer and AWS credential modes are mutually exclusive. AWS SigV4
+authentication signs the fully serialized request again on every retry using
+the `bedrock-mantle` service name. Request bodies must be replayable; response
+streaming is supported. Authenticated Bedrock requests do not automatically
+follow redirects.
+Ambient `OPENAI_*` credentials, routing, and headers are not inherited by a
+Bedrock client.
+
+See [`examples/bedrock`](examples/bedrock) for a complete Responses API example.
+
+## Azure OpenAI in Azure AI Foundry Models
+
+To use this library with [Azure OpenAI in Azure AI Foundry Models](https://learn.microsoft.com/azure/ai-services/openai/overview),
 use the option.RequestOption functions in the `azure` package.
 
 ```go
@@ -915,7 +1218,7 @@ func main() {
 	const azureOpenAIEndpoint = "https://<azure-openai-resource>.openai.azure.com"
 
 	// The latest API versions, including previews, can be found here:
-	// https://learn.microsoft.com/en-us/azure/ai-services/openai/reference#rest-api-versionng
+	// https://learn.microsoft.com/en-us/azure/ai-services/openai/reference#rest-api-versioning
 	const azureOpenAIAPIVersion = "2024-06-01"
 
 	tokenCredential, err := azidentity.NewDefaultAzureCredential(nil)
